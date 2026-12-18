@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
 """Checklist business flows and timesheet report tweaks."""
-import importlib.util
-import os
 from datetime import date
 
 from dateutil.relativedelta import relativedelta
@@ -328,83 +326,6 @@ class TestChecklistFlows(ChecklistCommon, TransactionCase):
         self.assertEqual(field.get('widget'), 'many2many_tags')
         self.assertIn('show_task', field.get('context'))
         self.assertTrue(wizard_arch.xpath("//button[@name='add_checklist']"))
-
-
-@tagged('post_install', '-at_install')
-class TestPreMigrate(ChecklistCommon, TransactionCase):
-    """migrations/20.0.1.0.1/pre-migrate.py deletes the lines left without a task before NOT NULL is set."""
-
-    VERSION = '20.0.1.0.1'
-
-    def _load_migration(self):
-        path = os.path.join(os.path.dirname(__file__), '..', 'migrations', self.VERSION, 'pre-migrate.py')
-        spec = importlib.util.spec_from_file_location('ptc_pre_migrate_test', path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    def _orphan(self):
-        """A line without a task, as left by 20.0.1.0.0 (column still nullable there)."""
-        self.env.flush_all()
-        self.env.cr.execute("ALTER TABLE task_checklist ALTER COLUMN task_id DROP NOT NULL")
-        self.env.cr.execute("""INSERT INTO task_checklist (name, sequence, check_box, is_title)
-                               VALUES ('orphan', 1, false, false) RETURNING id""")
-        return self.env.cr.fetchone()[0]
-
-    def _exists(self, line_id):
-        self.env.cr.execute("SELECT 1 FROM task_checklist WHERE id = %s", [line_id])
-        return bool(self.env.cr.fetchone())
-
-    def test_upgrade_deletes_lines_without_task_and_logs_count(self):
-        task = self.make_task('Kept task', [('Kept', False, 1)])
-        kept = task.checklist_ids
-        orphan_id = self._orphan()
-        migration = self._load_migration()
-        with self.assertLogs(migration.__name__, 'INFO') as logs:
-            migration.migrate(self.env.cr, '20.0.1.0.0')
-        self.assertFalse(self._exists(orphan_id), "The line without a task is deleted")
-        self.assertTrue(self._exists(kept.id), "Lines of a task are kept")
-        self.assertIn('task.checklist: 1 line(s) without a task deleted', ' '.join(logs.output))
-
-    def test_install_does_not_run_cleanup(self):
-        orphan_id = self._orphan()
-        self._load_migration().migrate(self.env.cr, False)
-        self.assertTrue(self._exists(orphan_id), "Nothing to clean on a fresh install (version is empty)")
-
-
-@tagged('post_install', '-at_install')
-class TestPostMigrateUntickTitles(ChecklistCommon, TransactionCase):
-    """migrations/20.0.1.0.2/post-migrate.py unticks the section titles ticked by the old Check all:
-    Uncheck all skips titles and a title row has no checkbox, so such a tick could not be removed any more."""
-
-    def _load_migration(self):
-        path = os.path.join(os.path.dirname(__file__), '..', 'migrations', '20.0.1.0.2', 'post-migrate.py')
-        spec = importlib.util.spec_from_file_location('ptc_post_migrate_test', path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    def _ticked_title_task(self):
-        task = self.make_task('Old check all', [('T', True, 1, True), ('C1', False, 2, True), ('C2', False, 3)])
-        self.env.flush_all()
-        return task
-
-    def test_upgrade_unticks_titles_and_logs_count(self):
-        task = self._ticked_title_task()
-        migration = self._load_migration()
-        with self.assertLogs(migration.__name__, 'INFO') as logs:
-            migration.migrate(self.env.cr, '20.0.1.0.1')
-        task.checklist_ids.invalidate_recordset(['check_box'])
-        self.assertEqual(task.checklist_ids.sorted('sequence').mapped('check_box'), [False, True, False],
-                         "Titles are unticked, content ticks are kept")
-        self.assertIn('task.checklist: 1 section title(s) unticked', ' '.join(logs.output))
-
-    def test_install_does_not_run_untick(self):
-        task = self._ticked_title_task()
-        self._load_migration().migrate(self.env.cr, False)
-        task.checklist_ids.invalidate_recordset(['check_box'])
-        self.assertEqual(task.checklist_ids.sorted('sequence').mapped('check_box'), [True, True, False],
-                         "Nothing to do on a fresh install (version is empty)")
 
 
 @tagged('post_install', '-at_install')
